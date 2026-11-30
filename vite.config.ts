@@ -14,6 +14,8 @@ export default defineConfig({
     },
   },
   build: {
+    // Prevent vite from putting unnecesary pollyfils.
+    target: "chrome158",
     modulePreload: false,
   },
   plugins: [crx({ manifest }), zip({ outDir: "release", outFileName: `crx-${name}-${version}.zip` })],
