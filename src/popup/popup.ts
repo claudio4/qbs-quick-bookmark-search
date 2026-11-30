@@ -19,16 +19,19 @@ const a11yStatus = document.getElementById("a11y-status") as HTMLDivElement;
 
 const ITEM_ID_PREFIX = "result-option-";
 let bookmarks: SearchResult[] = [];
+// Incremented on every new query; async results from an older query are discarded.
+let requestId = 0;
 
 updateShortcutHint();
-loadDefaultView();
+loadDefaultView(++requestId);
 
 input.addEventListener("input", () => {
   const query = input.value.trim();
+  const id = ++requestId;
   if (query.length === 0) {
-    loadDefaultView();
+    loadDefaultView(id);
   } else {
-    performSearch(query);
+    performSearch(query, id);
   }
 });
 input.addEventListener("keydown", handleNavigation);
@@ -64,8 +67,9 @@ resultsList.addEventListener("mousedown", (e) => {
   if (e.button === 1) e.preventDefault();
 });
 
-async function loadDefaultView() {
+async function loadDefaultView(id: number) {
   const tree = await chrome.bookmarks.getTree();
+  if (id !== requestId) return;
 
   // In Chrome, the root (id:0) usually has children:
   // id:1 = Bookmarks Bar
@@ -74,6 +78,7 @@ async function loadDefaultView() {
   const bookmarksBar = tree[0].children?.find((n) => n.id === "1");
   if (!bookmarksBar || !bookmarksBar.children) {
     const results = await chrome.bookmarks.getRecent(50);
+    if (id !== requestId) return;
     bookmarks = processBookmarks(results);
     renderResults();
     return;
@@ -90,8 +95,9 @@ async function loadDefaultView() {
   renderResults();
 }
 
-async function performSearch(query: string) {
+async function performSearch(query: string, id: number) {
   const results = await chrome.bookmarks.search(query);
+  if (id !== requestId) return;
   bookmarks = processBookmarks(results);
   renderResults();
 }
