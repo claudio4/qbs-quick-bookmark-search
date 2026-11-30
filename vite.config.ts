@@ -3,12 +3,14 @@ import { crx } from "@crxjs/vite-plugin";
 import { defineConfig } from "vite";
 import zip from "vite-plugin-zip-pack";
 import manifest from "./manifest.config.js";
-import { name, version } from "./package.json";
+import pkg from "./package.json" with { type: "json" };
+
+const { name, version } = pkg;
 
 export default defineConfig({
   resolve: {
     alias: {
-      "@": `${path.resolve(__dirname, "src")}`,
+      "@": `${path.resolve(import.meta.dirname, "src")}`,
     },
   },
   build: {
