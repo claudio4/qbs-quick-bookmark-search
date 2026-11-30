@@ -255,6 +255,9 @@ async function executeInTabWithUserScript(tabId: number, code: string) {
   return chrome.userScripts.execute({
     target: { tabId },
     js: [{ code }],
+    // Bookmarklets expect to run in the page's own JS context (access to page globals).
+    // The default "USER_SCRIPT" world is isolated and can't see them.
+    world: "MAIN",
   });
 }
 
