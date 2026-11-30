@@ -226,15 +226,34 @@ function handleNavigation(e: KeyboardEvent) {
   }
 }
 
+/**
+ * Lenient percent-decoding, matching how browsers decode `javascript:` URLs
+ * (WHATWG URL "percent-decode"): valid `%XX` sequences are decoded as UTF-8
+ * bytes, while a `%` not followed by two hex digits (e.g. `left:50%;`) is kept
+ * literally. Unlike decodeURIComponent, this never throws.
+ */
+function percentDecode(input: string): string {
+  const utf8 = new TextEncoder().encode(input);
+  const out = new Uint8Array(utf8.length);
+  const isHex = (b: number) =>
+    (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66);
+  let j = 0;
+  for (let i = 0; i < utf8.length; i++) {
+    const b = utf8[i];
+    if (b === 0x25 && i + 2 < utf8.length && isHex(utf8[i + 1]) && isHex(utf8[i + 2])) {
+      out[j++] = parseInt(String.fromCharCode(utf8[i + 1], utf8[i + 2]), 16);
+      i += 2;
+    } else {
+      out[j++] = b;
+    }
+  }
+  return new TextDecoder().decode(out.subarray(0, j));
+}
+
 async function openBookmark(url: string, openInNewTab: boolean) {
   const jsPrefix = "javascript:";
   if (url.startsWith(jsPrefix)) {
-    let code;
-    try {
-      code = decodeURIComponent(url.substring(jsPrefix.length));
-    } catch (err) {
-      code = url.substring(jsPrefix.length);
-    }
+    const code = percentDecode(url.substring(jsPrefix.length));
 
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!activeTab || !activeTab.id) return;
