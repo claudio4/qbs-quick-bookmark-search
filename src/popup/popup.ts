@@ -16,11 +16,37 @@ interface SearchResult {
 const input = document.getElementById("search-input") as HTMLInputElement;
 const resultsList = document.getElementById("results-list") as HTMLDivElement;
 const a11yStatus = document.getElementById("a11y-status") as HTMLDivElement;
+const scroller = document.querySelector("main") as HTMLElement;
 
 const ITEM_ID_PREFIX = "result-option-";
 let bookmarks: SearchResult[] = [];
 // Incremented on every new query; async results from an older query are discarded.
 let requestId = 0;
+let selectedIndex = -1;
+
+/** Must match the `li` height in style.css. */
+const ROW_HEIGHT = 48;
+/** Extra rows rendered above and below the visible area. */
+const OVERSCAN = 4;
+/** Enough rows to cover the tallest popup (body max-height: 600px), plus overscan. */
+const POOL_SIZE = Math.ceil(600 / ROW_HEIGHT) + 1 + OVERSCAN * 2;
+
+interface Row {
+  li: HTMLLIElement;
+  icon: HTMLImageElement;
+  title: HTMLElement;
+  url: HTMLElement;
+  /** Index into `bookmarks` this row currently shows, or -1. */
+  index: number;
+}
+
+const notFound = document.createElement("li");
+notFound.textContent = "No bookmarks found";
+notFound.className = "not-found";
+notFound.hidden = true;
+
+const rows: Row[] = createRowPool();
+resultsList.replaceChildren(notFound, ...rows.map((r) => r.li));
 
 updateShortcutHint();
 loadDefaultView(++requestId);
@@ -66,6 +92,16 @@ resultsList.addEventListener("mousedown", (e) => {
   // stop mouse wheel from entering scroll mode
   if (e.button === 1) e.preventDefault();
 });
+
+resultsList.addEventListener("mouseover", (e) => {
+  const li = (e.target as HTMLElement).closest("li.result");
+  if (!li) return;
+  const index = getIndexFromElementId(li.id);
+  // Don't scroll on hover: the row is already under the pointer.
+  if (index !== -1 && index !== selectedIndex) setSelected(index, false);
+});
+
+scroller.addEventListener("scroll", renderWindow, { passive: true });
 
 async function loadDefaultView(id: number) {
   const tree = await chrome.bookmarks.getTree();
@@ -113,15 +149,113 @@ function processBookmarks(nodes: chrome.bookmarks.BookmarkTreeNode[]): SearchRes
     }));
 }
 
+function createRowPool(): Row[] {
+  // Build one row, then clone it for the rest of the pool.
+  const proto = document.createElement("li");
+  proto.className = "result";
+  proto.role = "option";
+  proto.hidden = true;
+  proto.setAttribute("aria-selected", "false");
+
+  const iconWrapper = document.createElement("div");
+  iconWrapper.className = "icon-wrapper";
+  const icon = document.createElement("img");
+  icon.alt = "";
+  iconWrapper.appendChild(icon);
+
+  const content = document.createElement("div");
+  content.className = "content";
+  const title = document.createElement("div");
+  title.className = "title";
+  const url = document.createElement("div");
+  url.className = "url";
+  content.append(title, url);
+
+  proto.append(iconWrapper, content);
+
+  return Array.from({ length: POOL_SIZE }, () => {
+    const li = proto.cloneNode(true) as HTMLLIElement;
+    const row: Row = {
+      li,
+      icon: li.querySelector("img")!,
+      title: li.querySelector(".title")!,
+      url: li.querySelector(".url")!,
+      index: -1,
+    };
+    row.icon.onerror = handleImgErrorLoad;
+    return row;
+  });
+}
+
+/** Returns the row currently showing result `idx`, if it is rendered. */
+function rowFor(idx: number): Row | undefined {
+  if (idx < 0) return undefined;
+  const row = rows[idx % POOL_SIZE];
+  return row.index === idx ? row : undefined;
+}
+
+function fillRow(row: Row, i: number) {
+  if (row.index === i) return;
+  row.index = i;
+
+  const b = bookmarks[i];
+  const li = row.li;
+  li.id = `${ITEM_ID_PREFIX}${i}`;
+  li.style.transform = `translateY(${i * ROW_HEIGHT}px)`;
+  li.setAttribute("aria-selected", i === selectedIndex ? "true" : "false");
+  li.setAttribute("aria-label", b.title);
+  li.setAttribute("aria-setsize", String(bookmarks.length));
+  li.setAttribute("aria-posinset", String(i + 1));
+
+  row.icon.style.opacity = "";
+  row.icon.src = getFaviconUrl(b.url);
+  row.title.textContent = b.title;
+  row.url.textContent = cleanUrlDisplay(b.url);
+  li.hidden = false;
+}
+
+/** Fills the rows needed for the current scroll position. */
+function renderWindow() {
+  const count = bookmarks.length;
+  if (count === 0) return;
+
+  // Keep the window a full pool long, even at the end of the list.
+  const first = Math.max(
+    0,
+    Math.min(Math.floor(scroller.scrollTop / ROW_HEIGHT) - OVERSCAN, count - POOL_SIZE),
+  );
+  const end = Math.min(count, first + POOL_SIZE);
+  for (let i = first; i < end; i++) fillRow(rows[i % POOL_SIZE], i);
+}
+
+/** Scrolls the minimum amount needed to show result `idx`, then renders. */
+function scrollToRow(idx: number) {
+  const top = idx * ROW_HEIGHT;
+  const bottom = top + ROW_HEIGHT;
+  if (top < scroller.scrollTop) {
+    scroller.scrollTop = top;
+  } else if (bottom > scroller.scrollTop + scroller.clientHeight) {
+    scroller.scrollTop = bottom - scroller.clientHeight;
+  }
+  // Render now rather than waiting for the scroll event, so the row exists below.
+  renderWindow();
+}
+
 function renderResults() {
   // we reset the index to -1 because the currently selected element is going to disappear.
   selectedIndex = -1;
 
+  // The results changed, so every row must be refilled.
+  for (const row of rows) {
+    row.index = -1;
+    row.li.hidden = true;
+    row.li.removeAttribute("id");
+    row.li.setAttribute("aria-selected", "false");
+  }
+
   if (bookmarks.length === 0) {
-    const li = document.createElement("li");
-    li.textContent = "No bookmarks found";
-    li.className = "not-found";
-    resultsList.replaceChildren(li);
+    notFound.hidden = false;
+    resultsList.style.height = "";
     a11yStatus.textContent = "No bookmarks found";
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
@@ -134,69 +268,32 @@ function renderResults() {
     if (a11yStatusContent !== a11yStatus.textContent) a11yStatus.textContent = a11yStatusContent;
   }
 
-  const elements = bookmarks.map((b, i) => {
-    const li = document.createElement("li");
-    const itemId = `${ITEM_ID_PREFIX}${i}`;
-
-    li.id = itemId;
-    li.role = "option";
-    li.setAttribute("aria-selected", "false");
-    li.setAttribute("aria-label", b.title);
-
-    const iconWrapper = document.createElement("div");
-    iconWrapper.className = "icon-wrapper";
-
-    const icon = document.createElement("img");
-    icon.src = getFaviconUrl(b.url);
-    icon.onerror = handleImgErrorLoad;
-    icon.alt = "";
-
-    const content = document.createElement("div");
-    content.className = "content";
-
-    const title = document.createElement("div");
-    title.className = "title";
-    title.textContent = b.title;
-
-    const url = document.createElement("div");
-    url.className = "url";
-    url.textContent = cleanUrlDisplay(b.url);
-
-    content.appendChild(title);
-    content.appendChild(url);
-    iconWrapper.appendChild(icon);
-    li.appendChild(iconWrapper);
-    li.appendChild(content);
-
-    li.addEventListener("mouseenter", handleMouseEnter);
-
-    return li;
-  }) as Node[];
-
-  resultsList.replaceChildren(...elements);
+  notFound.hidden = true;
+  resultsList.style.height = `${bookmarks.length * ROW_HEIGHT}px`;
+  scroller.scrollTop = 0;
+  renderWindow();
   setSelected(0);
 }
 
-let selectedIndex = -1;
-function setSelected(idx: number) {
-  if (selectedIndex != -1) {
-    document.getElementById(`${ITEM_ID_PREFIX}${selectedIndex}`)?.setAttribute("aria-selected", "false");
-  }
+function setSelected(idx: number, scroll = true) {
+  rowFor(selectedIndex)?.li.setAttribute("aria-selected", "false");
 
   selectedIndex = idx;
   if (idx == -1) {
-    return;
-  }
-
-  const activeItem = document.getElementById(`${ITEM_ID_PREFIX}${idx}`);
-  if (!activeItem) {
     input.removeAttribute("aria-activedescendant");
     return;
   }
 
-  activeItem?.setAttribute("aria-selected", "true");
-  input.setAttribute("aria-activedescendant", activeItem.id);
-  activeItem.scrollIntoView({ block: "nearest" });
+  if (scroll) scrollToRow(idx);
+
+  const activeRow = rowFor(idx);
+  if (!activeRow) {
+    input.removeAttribute("aria-activedescendant");
+    return;
+  }
+
+  activeRow.li.setAttribute("aria-selected", "true");
+  input.setAttribute("aria-activedescendant", activeRow.li.id);
 }
 
 function handleNavigation(e: KeyboardEvent) {
@@ -373,10 +470,6 @@ function getIndexFromElementId(elementId: string): number {
   return iStr.length > 0 ? +iStr : -1;
 }
 
-function handleMouseEnter(e: MouseEvent) {
-  const index = getIndexFromElementId((e.target as HTMLElement).id);
-  if (index !== -1) setSelected(index);
-}
 function handleImgErrorLoad(e: Event | string) {
   if (typeof e === "string") return;
   (e.currentTarget as HTMLElement).style.opacity = "0";

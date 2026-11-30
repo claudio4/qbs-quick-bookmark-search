@@ -83,14 +83,25 @@ main {
     list-style-type: none;
     margin: 0;
     padding: 0;
+    position: relative;
 
     li {
         display: flex;
         align-items: center;
         padding: 0 16px;
+        /* Must match ROW_HEIGHT in popup.ts. */
         height: 48px;
         cursor: default;
-        content-visibility: auto;
+
+        &.result {
+            position: absolute;
+            top: 0;
+            inset-inline: 0;
+        }
+
+        &[hidden] {
+            display: none;
+        }
 
         &:hover,
         &[aria-selected="true"] {
